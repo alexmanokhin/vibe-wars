@@ -1,7 +1,7 @@
-# INSTALL.md - instructions for Claude Code
+# INSTALL.md - instructions for the coding agent
 
-You are Claude Code, installing this dashboard for the user on this computer.
-Work through the steps in order. Ask the user only where a step says ASK.
+You are the user's coding agent (Claude Code, Codex or Mistral Vibe), installing
+this dashboard for them. Work through the steps in order. Ask the user only where a step says ASK.
 Explain each step in one short plain sentence: the user may be a beginner.
 Never open the panel to the internet (no Tailscale Funnel, no public bind,
 no port forwarding): it starts Claude Code sessions with full access to this
@@ -12,6 +12,38 @@ The repo folder (where this file is) is called REPO below.
 If you are reading this from the web and the repo is not on this computer yet,
 clone it first, into exactly `~/vibe-wars` (not into the current folder):
 `git clone https://github.com/alexmanokhin/vibe-wars ~/vibe-wars`, then REPO is `~/vibe-wars`.
+
+**Where it goes.** By default Vibe Wars goes on the computer you run on. If the
+user asked to install it on a server (a VPS, a remote Linux box: they gave you
+`user@host` or an IP), do "Remote server" below first, then the steps from 1
+on that server, each command over `ssh`.
+
+## Remote server (only when the user named one)
+
+You work from the user's laptop; the panel runs on the server. Never write your
+own proxy, tunnel helper or web preview for the panel: anything that lives in
+your process dies with it, and the user is locked out (workshop 28.11).
+
+1. As root, prepare the server once (Debian or Ubuntu; it creates the user
+   `rc`, swap, Tailscale, Claude Code, linger):
+   `ssh root@HOST 'bash -s' < REPO/bootstrap_linux.sh`. With no local copy of
+   the repo yet, clone it on the laptop first or pipe it from GitHub:
+   `curl -fsSL https://raw.githubusercontent.com/alexmanokhin/vibe-wars/main/bootstrap_linux.sh | ssh root@HOST 'bash -s'`.
+   The user already has a non-root user? Use it instead (`RC_USER=name` before `bash -s`).
+2. Run everything from step 1 on as that user: `ssh rc@HOST '...'`, cloning the
+   repo there into `~/vibe-wars`.
+3. Sign-ins on a server have no browser there: the user opens each link on
+   their own laptop or phone.
+   - Codex: `codex login --device-auth` prints a link and a one-time code.
+   - Claude Code: after the install, the panel signs it in (RECRUIT → Claude
+     Code → SIGN IN TO CLAUDE), or `claude auth login` over ssh prints a link,
+     and the user pastes the code back to you.
+4. The address. `--url` (step 5) prints a `127.0.0.1` link: that is the
+   server itself, it does not open on the laptop. Give the user a way in:
+   - main: phone and laptop through Tailscale (step 6), same account on both;
+   - until then: an ssh tunnel the USER runs in their own terminal and keeps
+     open, `ssh -N -L PORT:127.0.0.1:PORT rc@HOST`, and the `--url` link works
+     on the laptop as long as it runs.
 
 ## 1. Check prerequisites
 
@@ -28,7 +60,8 @@ Run and check each; stop and tell the user exactly what to install if one fails.
     a folder that is not the home folder prints `ok` (not `Not logged in`).
     If `echo "$ANTHROPIC_BASE_URL"` contains `minimax`, this Claude Code runs on
     a MiniMax plan key: there is no Claude subscription (MiniMax mode).
-  - Codex (ChatGPT subscription): `codex --version`, signed in with ChatGPT.
+  - Codex (ChatGPT subscription): `codex --version`, signed in with ChatGPT
+    (`codex login status`).
   - Mistral Vibe (Vibe plan): `vibe --version`, set up with a Vibe key.
   If none of them works, ASK the user which subscription they have and stop.
   Without a Claude subscription do the "Other models" section below as part
@@ -56,12 +89,24 @@ mkdir -p ~/rc-work
 ```
 
 Claude Code must trust the folder once, or every session the panel starts
-hangs on the trust question. (Codex or Mistral Vibe only, no Claude Code on
-this computer: skip this step; the panel starts them with their own trust
-flags.) If you (this Claude Code) were started in
-`~/rc-work`, it is already trusted: go on. Otherwise ASK the user to open a
-second terminal, run `cd ~/rc-work && claude`, answer "Yes, I trust this
-folder", type `/exit`, and tell you when done.
+hangs on the trust question where nobody sees it. This also covers MiniMax,
+which runs inside Claude Code.
+
+- No Claude Code on this computer (Codex or Mistral Vibe only): skip it now.
+  When Claude Code or MiniMax is added later, RECRUIT shows a TRUST THE WORK
+  FOLDER button for it, or do this step then.
+- You are Claude Code started in `~/rc-work`: it is trusted already, go on.
+- Otherwise ASK the user: "Agents will work in ~/rc-work. May Claude Code trust
+  that folder?" On yes, run (no terminal needed, it writes the same record as
+  "Yes, I trust this folder"):
+
+  ```
+  python3 -c 'import sys; sys.path.insert(0, "REPO"); import rc_config as c; c.trust_workdir(); c.finish_claude_onboarding(); print(c.workdir_trusted())'
+  ```
+
+  It must print `True`. `finish_claude_onboarding` skips Claude Code's
+  first-run screens (text style, security notes): a Claude Code that never ran
+  in a terminal waits on them, and a session the panel starts never comes up.
 
 ## 4a. Install on macOS (launchd)
 
@@ -107,8 +152,11 @@ Print the full URL from `--url` in your reply, as a link the user can click:
 it carries their own access token for their own computer, and showing it to
 them is the point of this step (do not make them run a command for it). Tell
 them to open it once in the browser on this computer; the browser then
-remembers the token. Then tell them: in the panel, the HQ link (or `/play`)
-opens the game view; RECRUIT starts a new Claude session.
+remembers the token. The link opens HQ (`/play`), the main view; the plain
+list is at `/`. RECRUIT starts a new agent.
+
+On a server the `127.0.0.1` link opens only through the tunnel or Tailscale
+(see "Remote server", point 4): say so next to the link.
 
 ## Other models (Codex, Mistral Vibe, MiniMax)
 
@@ -117,8 +165,10 @@ model list of RECRUIT once set up. Only subscriptions, no per-token API keys.
 
 - **Codex** (ChatGPT Plus or Pro): needs the Codex CLI signed in with ChatGPT.
   If `codex --version` fails, install it (`npm install -g @openai/codex`; on a
-  Mac also `brew install codex`), then ASK the user to run `codex` once in a
-  terminal and sign in with ChatGPT. Nothing to configure in Vibe Wars.
+  Mac also `brew install codex`). Sign it in with `codex login --device-auth`:
+  it prints a link and a one-time code, the user opens the link on any device
+  (works on a server too). Or leave it to RECRUIT → Codex → SIGN IN WITH
+  CHATGPT, which does the same. Nothing to configure in Vibe Wars.
 - **Mistral Vibe** (Vibe plan, runs DeepSeek V4.1 Flash): needs the Vibe CLI
   (`vibe --version`; install: `curl -LsSf https://mistral.ai/vibe/install.sh | bash`)
   and a Vibe key. If Vibe is already set up (`vibe --setup`), the key is
@@ -132,8 +182,12 @@ model list of RECRUIT once set up. Only subscriptions, no per-token API keys.
   Plan). Check it with one call:
   `curl -s https://api.minimax.io/anthropic/v1/messages -H "x-api-key: <key>" -H "anthropic-version: 2023-06-01" -H "content-type: application/json" -d '{"model":"MiniMax-M3","max_tokens":20,"messages":[{"role":"user","content":"say ok"}]}'`
   must answer with text. Write `MINIMAX_API_KEY=<key>` into the same keys.env.
-  MiniMax sessions run in Claude Code, so the work folder must be trusted
-  (step 3).
+  MiniMax sessions run in Claude Code: it must be installed, and the work
+  folder trusted (step 3, or the TRUST button in RECRUIT).
+- **Claude Code** added after a Codex or Vibe install: RECRUIT → Claude Code
+  walks it with buttons: INSTALL, SIGN IN TO CLAUDE, TRUST THE WORK FOLDER.
+  From the terminal it is `curl -fsSL https://claude.ai/install.sh | bash`,
+  `claude auth login`, then step 3.
 
 No Claude subscription: add `--default-provider codex` (or `vibe`, `minimax`)
 to the step 4a or 4b command, so new sessions and the Telegram bot use it.
@@ -145,9 +199,17 @@ they live in the panel, on the phone through Tailscale and in the Telegram bot.
 
 ## 6. Phone access through Tailscale (optional)
 
-On Linux, `tailscale serve` as a normal user needs one-time permission. If it
-says access denied (or before running it), ASK the user to type
-`! sudo tailscale set --operator=$USER` in this prompt, then continue.
+Sign-in first, if `tailscale status` says logged out: `tailscale up` (Linux,
+with sudo) prints a link. Tell the user: open it in a private browser window
+and sign in with the SAME account as the Tailscale app on their phone. A
+browser often offers a work account instead; then the page says "trial has
+ended", "device not connected" or 403. That is another tailnet: run
+`sudo tailscale logout`, then `tailscale up` again and give the new link.
+
+On Linux, `tailscale serve` as a normal user needs one-time permission. Right
+after `tailscale up` (or when serve says access denied) run
+`sudo tailscale set --operator=$USER`. If sudo asks for a password you do not
+have, ASK the user to run it in a terminal on that computer, then continue.
 
 ```
 tailscale serve --bg PORT
@@ -160,10 +222,25 @@ the link and tell them to leave "HTTPS certificates" checked and UNCHECK
 internet), then press the button. Run the command again after they say done.
 
 `tailscale serve status` shows `https://<machine>.<tailnet>.ts.net`. Tell the
-user to open `https://<machine>.<tailnet>.ts.net/?token=<token>` on the phone
+user to open `https://<machine>.<tailnet>.ts.net/play?token=<token>` on the phone
 once (the phone must be signed in to the same Tailscale account). If the phone
 gets 403, add that host name to `RC_ALLOWED_HOSTS` in the panel unit's
 environment and restart the panel.
+
+## Voice (optional: dictation from the mic button)
+
+The mic in HQ turns speech into text on this computer. It needs ffmpeg and
+whisper; without them HQ hides the mic.
+
+- macOS: `brew install ffmpeg whisper-cpp`, then the model:
+  `mkdir -p ~/.claude/rc-voice-models && curl -L -o ~/.claude/rc-voice-models/ggml-large-v3-turbo-q5_0.bin https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin`
+  (574 MB).
+- Linux: `sudo apt install -y ffmpeg pipx && pipx install openai-whisper`
+  (it pulls PyTorch, about 3 GB of disk: check `df -h ~` first), or whisper.cpp
+  built from source with the same model file. CPU-only servers transcribe
+  slowly; a 2-4 core VPS is fine for short commands.
+
+Restart the panel (as in "Updating"); the mic shows up in RECRUIT.
 
 ## Telegram (optional: when the user asks for it)
 

@@ -50,29 +50,54 @@ instead, and paste the same line into it:
 - Mistral Vibe plan: `mkdir -p ~/rc-work && cd ~/rc-work && vibe`
 - MiniMax Token Plan: `mkdir -p ~/rc-work && cd ~/rc-work && ANTHROPIC_BASE_URL=https://api.minimax.io/anthropic ANTHROPIC_AUTH_TOKEN=<your MiniMax plan key> ANTHROPIC_MODEL=MiniMax-M3 claude`
 
+**On a server (VPS) from your laptop.** Start your agent on the laptop as in
+step 1 and paste this instead, with your server's address:
+
+```
+Install Vibe Wars on my server root@<server IP> over SSH: https://github.com/alexmanokhin/vibe-wars (follow its INSTALL.md, "Remote server")
+```
+
+The panel then runs on the server around the clock; you open it from the laptop
+and the phone through Tailscale. Sign-ins on the server come as a link and a
+code that you open on the laptop.
+
+With Codex on ChatGPT Plus, keep the reasoning effort at default or medium for
+the install: on Extra High one install eats a large part of the 5-hour limit.
+
 Have more than one? Agents of every subscription you add show up in RECRUIT:
 tell your agent `Add Codex to Vibe Wars (follow ~/vibe-wars/INSTALL.md, "Other models")`
 (or Mistral Vibe, or MiniMax).
 
-Claude checks the prerequisites, asks only what it must, installs the
+The agent checks the prerequisites, asks only what it must, installs the
 background services (launchd on macOS, systemd on Linux), starts them and
-prints the address to open.
+prints the address to open. It opens HQ, the main view.
+
+Added Claude Code or MiniMax later? RECRUIT shows what is missing for it as
+buttons: INSTALL, SIGN IN TO CLAUDE, TRUST THE WORK FOLDER.
 
 ## Update
 
-Tell Claude Code: `Update Vibe Wars (follow ~/vibe-wars/INSTALL.md, "Updating")`.
+Tell your agent: `Update Vibe Wars (follow ~/vibe-wars/INSTALL.md, "Updating")`.
 
 ## Phone access (optional)
 
 Install Tailscale on the computer and the phone, sign in to the same account,
-then tell Claude Code: `Set up phone access for Vibe Wars (follow ~/vibe-wars/INSTALL.md, step 6)`.
+then tell your agent: `Set up phone access for Vibe Wars (follow ~/vibe-wars/INSTALL.md, step 6)`.
+Open the sign-in link it gives you in a private window and use the same account
+as on the phone.
 
 ## Telegram (optional)
 
-Alerts and session control from Telegram. Tell Claude Code:
+Alerts and session control from Telegram. Tell your agent:
 `Connect a Telegram bot to Vibe Wars (follow ~/vibe-wars/INSTALL.md, "Telegram")`.
 It walks you through it: create a bot with @BotFather, paste its token, press
 Start in the bot. Then `/status` in the bot shows your sessions.
+
+## Voice (optional)
+
+The mic button dictates on your own computer with whisper. Tell your agent:
+`Set up voice for Vibe Wars (follow ~/vibe-wars/INSTALL.md, "Voice")`. Until
+then HQ hides the mic.
 
 ## What runs
 

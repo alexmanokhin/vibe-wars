@@ -2235,26 +2235,51 @@ def _tx_path(uuid):
     return _codex_paths().get(uuid) or os.path.join(G.PROJ, uuid + ".jsonl")
 
 
+# 30.11: Claude Code 2.1.33x writes its request dumps into the transcript
+# (api-request-shape / api-request-blob, plus big attachment records): about
+# 250 KB per turn. A 256 KB tail then held no line of the person at all, and
+# a fresh session got the title «Session contains only an assistant». These
+# lines are skipped unparsed, and the window grows until a person's line is in.
+_BULK_HEADS = (b'{"type":"api-request', b'{"type":"file-history-snapshot"',
+               b'{"type":"data-flow-records"')
+DIGEST_TAIL_MAX = 4 * 1024 * 1024
+
+
+def _bulk_line(line):
+    if line.startswith(_BULK_HEADS):
+        return True
+    head = line[:160]
+    return b',"attachment":{' in head
+
+
+def _person_rec(rec):
+    return rec.get("type") == "user" and not _is_meta(rec) and isinstance(rec.get("message"), dict)
+
+
 def _tail_records(path, size):
     """Parse only the end of a transcript. They run to 5 MB and the panel shows
     ~90 of them — reading every one in full on a page render is not an option."""
-    with open(path, "rb") as fh:
-        if size > DIGEST_TAIL:
-            fh.seek(size - DIGEST_TAIL)
-            blob = fh.read()
-            cut = blob.find(b"\n")       # the first line is a fragment, drop it
-            blob = blob[cut + 1:] if cut >= 0 else b""
-        else:
-            blob = fh.read()
-    out = []
-    for line in blob.split(b"\n"):
-        if not line.strip():
-            continue
-        try:
-            out.append(json.loads(line.decode("utf-8", "replace")))
-        except ValueError:
-            continue
-    return out
+    win = DIGEST_TAIL
+    while True:
+        with open(path, "rb") as fh:
+            if size > win:
+                fh.seek(size - win)
+                blob = fh.read(win)
+                cut = blob.find(b"\n")       # the first line is a fragment, drop it
+                blob = blob[cut + 1:] if cut >= 0 else b""
+            else:
+                blob = fh.read(size)
+        out = []
+        for line in blob.split(b"\n"):
+            if not line.strip() or _bulk_line(line):
+                continue
+            try:
+                out.append(json.loads(line.decode("utf-8", "replace")))
+            except ValueError:
+                continue
+        if size <= win or win >= DIGEST_TAIL_MAX or any(_person_rec(r) for r in out):
+            return out
+        win *= 2
 
 
 def digest_for(path):
@@ -4292,8 +4317,10 @@ _CLAUDE_LOGIN = {"t": 0.0, "ok": False}
 
 
 def _claude_signed_in():
-    """Claude Code has a login on this computer (cached for a minute)."""
-    if time.time() - _CLAUDE_LOGIN["t"] < 60:
+    """Claude Code has a login on this computer. A yes is cached for a minute;
+    a no only for 5 s, so RECRUIT turns ready right after the sign-in instead
+    of a minute later (workshop 28.11: it said «sign in» until a reload)."""
+    if time.time() - _CLAUDE_LOGIN["t"] < (60 if _CLAUDE_LOGIN["ok"] else 5):
         return _CLAUDE_LOGIN["ok"]
     ok = False
     if os.path.exists(os.path.expanduser("~/.claude/.credentials.json")):
@@ -4339,9 +4366,15 @@ def bay_catalog():
     import rc_providers
     out = []
     claude_ok = os.path.exists(G.CLAUDE) or bool(shutil.which("claude"))
+    # Claude Code (and every provider that runs inside it) also needs the work
+    # folder trusted: a session started in an untrusted folder waits on that
+    # question where nobody sees it. RECRUIT asks for it with one button.
+    trusted = CFG.workdir_trusted()
     out.append({
         "id": "claude", "label": "Claude Code", "sub": "Claude Pro or Max",
-        "state": "ok" if claude_ok and _claude_signed_in() else ("login" if claude_ok else "install"),
+        "state": ("install" if not claude_ok else "login" if not _claude_signed_in()
+                  else "trust" if not trusted else "ok"),
+        "workdir": G.WORKDIR,
         "install": "curl -fsSL https://claude.ai/install.sh | bash",
         "models": [["", "CLI default"]] + [list(x) for x in MODEL_CHOICES],
         "efforts": [""] + list(EFFORTS)})
@@ -4376,8 +4409,10 @@ def bay_catalog():
             continue
         out.append({
             "id": pid, "label": p["label"], "sub": p.get("sub") or (p["label"] + " plan"),
-            "state": ("ok" if rc_providers.key(pid) else "key") if claude_ok else "install",
+            "state": ("install" if not claude_ok else "trust" if not trusted
+                      else "ok" if rc_providers.key(pid) else "key"),
             "install": "curl -fsSL https://claude.ai/install.sh | bash",
+            "install_id": "claude", "workdir": G.WORKDIR,
             "key_url": p.get("key_url", ""),
             "models": [[p["model"], p["model"]]], "efforts": []})
     last = bay_last()
@@ -4474,6 +4509,69 @@ def codex_login_state():
 
 def act_codex_login_state(target=None):
     return codex_login_state()
+
+
+# 30.11 (workshop 28.11): RECRUIT said «install it in a terminal» and «trust
+# the folder in a terminal»; on a server the person has neither. Both are a
+# button now. The command comes from this table, never from the browser.
+AGENT_INSTALL = {
+    "claude": "curl -fsSL https://claude.ai/install.sh | bash",
+    "codex": "npm install -g @openai/codex",
+    "vibe": "curl -LsSf https://mistral.ai/vibe/install.sh | bash",
+}
+AGENT_INSTALL_LOG = CFG.state("rc-agent-install.log")
+_AGENT_INSTALL = {"proc": None, "id": ""}
+
+
+def act_agent_install(target):
+    aid = (target or {}).get("id") or ""
+    if aid not in AGENT_INSTALL:
+        raise ValueError("nothing to install for %r" % aid[:20])
+    p = _AGENT_INSTALL.get("proc")
+    if p is not None and p.poll() is None:
+        raise ValueError("an install is already running")
+    fd = os.open(AGENT_INSTALL_LOG, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+    # a login shell: npm and the user's PATH as in their own terminal
+    _AGENT_INSTALL.update(id=aid, t0=time.time(), proc=subprocess.Popen(
+        ["/bin/bash", "-lc", AGENT_INSTALL[aid]], stdin=subprocess.DEVNULL,
+        stdout=fd, stderr=fd, cwd=CFG.HOME, env=dict(os.environ, NO_COLOR="1"),
+        start_new_session=True))
+    os.close(fd)
+    return agent_install_state()
+
+
+def agent_install_state():
+    p = _AGENT_INSTALL.get("proc")
+    try:
+        with open(AGENT_INSTALL_LOG, "rb") as fh:
+            fh.seek(max(0, os.path.getsize(AGENT_INSTALL_LOG) - 4000))
+            tail = fh.read().decode("utf-8", "ignore")
+    except OSError:
+        tail = ""
+    tail = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", tail).strip()
+    rc = p.poll() if p is not None else None
+    state = "idle" if p is None else "running" if rc is None else "ok" if rc == 0 else "failed"
+    if state == "ok":
+        # the binary has to be where the panel looks; a reload picks the new path up
+        G.CLAUDE = CFG._find_claude()
+        CFG.CLAUDE = G.CLAUDE
+        _CAT_CACHE["t"] = 0.0
+    return {"state": state, "id": _AGENT_INSTALL.get("id") or "",
+            "tail": "\n".join(tail.splitlines()[-6:])[-600:]}
+
+
+def act_agent_install_state(target=None):
+    return agent_install_state()
+
+
+def act_claude_trust(target=None):
+    """The TRUST button in RECRUIT: the person agrees that agents work in the
+    work folder, which is what «Yes, I trust this folder» in Claude Code saves."""
+    if not os.path.isdir(G.WORKDIR):
+        os.makedirs(G.WORKDIR, exist_ok=True)
+    CFG.trust_workdir(G.WORKDIR)
+    _CAT_CACHE["t"] = 0.0
+    return "Claude Code now trusts %s" % G.WORKDIR
 
 
 def act_set_effort(target):
@@ -5468,6 +5566,14 @@ def _voice_peak_db(wav):
         return None
 
 
+def voice_ready():
+    """whisper (or whisper.cpp with its model) and ffmpeg are on this computer:
+    without them HQ hides the mic instead of failing after a recording."""
+    have = (os.path.exists(WHISPER_BIN)
+            or (os.path.exists(WHISPER_CPP_BIN) and os.path.exists(WHISPER_CPP_MODEL)))
+    return bool(have and os.path.exists(FFMPEG_BIN))
+
+
 def transcribe(blob, name="voice.webm"):
     if not blob:
         raise ValueError("empty recording")
@@ -5476,7 +5582,8 @@ def transcribe(blob, name="voice.webm"):
     use_cpp = (not os.path.exists(WHISPER_BIN) and os.path.exists(WHISPER_CPP_BIN)
                and os.path.exists(WHISPER_CPP_MODEL))
     if not use_cpp and not os.path.exists(WHISPER_BIN):
-        raise ValueError("voice needs whisper and ffmpeg on this computer (ask Claude Code to install openai-whisper and ffmpeg); text messages work without them")
+        raise ValueError("voice needs whisper and ffmpeg on this computer: ask your agent to do the "
+                         "optional «Voice» step of INSTALL.md; text messages work without them")
     try:
         os.makedirs(VOICE_DIR)
     except OSError:
@@ -6370,9 +6477,15 @@ def _act_new_one(target, wait_link=True):
         raise ValueError("the work folder %s does not exist: run "
                          "mkdir -p %s" % (G.WORKDIR, G.WORKDIR))
     if provider not in ("codex", "vibe") and not CFG.workdir_trusted():
-        raise ValueError("Claude Code does not trust the work folder yet. In a "
-                         "terminal run: cd %s && claude, answer \"Yes, I trust "
-                         "this folder\", then /exit and try again" % G.WORKDIR)
+        raise ValueError("Claude Code does not trust the work folder %s yet: in "
+                         "RECRUIT press TRUST THE WORK FOLDER, then launch again" % G.WORKDIR)
+    if provider not in ("codex", "vibe"):
+        # a Claude Code that never ran in a terminal waits on its first-run
+        # screens, and a background session would never come up (28.11)
+        try:
+            CFG.finish_claude_onboarding()
+        except (OSError, ValueError) as exc:
+            G.log("onboarding mark skipped: %s" % exc)
     # a fresh install: Claude creates the project folder only on the first session
     os.makedirs(G.PROJ, exist_ok=True)
     before = set(os.listdir(G.PROJ))

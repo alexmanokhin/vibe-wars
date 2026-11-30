@@ -5019,6 +5019,9 @@ ACTIONS = {
     "attach_executor": C.act_attach_executor,
     "codex_login": C.act_codex_login,
     "codex_login_state": C.act_codex_login_state,
+    "agent_install": C.act_agent_install,
+    "agent_install_state": C.act_agent_install_state,
+    "claude_trust": C.act_claude_trust,
     "migrate": C.act_migrate,
 }
 
@@ -5033,6 +5036,7 @@ QUICK_ACTIONS = {"interrupt", "set_model", "set_effort", "set_title", "set_proje
                  "unretire", "bulk_retire", "bulk_unretire", "preflight",
                  "auth_start", "auth_code", "auth_cancel",
                  "provider_key", "codex_login", "codex_login_state",
+                 "agent_install", "agent_install_state", "claude_trust",
                  "acct_switch", "acct_auto", "acct_forget"}
 # One session at a time, not one action at a time: two sends into the same
 # FIFO must not interleave, and a double-clicked Launch must not start two
@@ -5274,8 +5278,9 @@ form{max-width:420px;width:100%%}input{width:100%%;box-sizing:border-box;padding
 margin:12px 0;border-radius:8px;border:1px solid #444;background:#222;color:#eee}
 button{padding:12px 20px;font-size:16px;border-radius:8px;border:0;background:#4a7cff;color:#fff}
 p{color:#aaa;line-height:1.4}</style></head><body><form method="post" action="/login">
-<h2>Vibe Wars</h2><p>Paste the access token. It is in <code>~/.vibe-wars/panel-token</code>
-on the computer, or ask Claude Code there for your Vibe Wars link.</p><p style="color:#f77">%s</p>
+<h2>Vibe Wars</h2><p>Paste the access token. Ask the agent that installed Vibe Wars for your
+Vibe Wars link: it runs <code>python3 ~/vibe-wars/rc_panel.py --url</code> on the computer where
+Vibe Wars runs (a server too). The token alone is in <code>~/.vibe-wars/panel-token</code> there.</p><p style="color:#f77">%s</p>
 <input type="password" name="token" autocomplete="current-password" autofocus>
 <input type="hidden" name="next" value="%s"><button type="submit">Open</button></form></body></html>"""
 
@@ -5349,7 +5354,8 @@ class Handler(BaseHTTPRequestHandler):
             return True
         accept = self.headers.get("Accept") or ""
         if method == "GET" and "text/html" in accept:
-            self._send(401, LOGIN_PAGE % ("", esc(u.path or "/")))
+            # 28.11 workshop: «поставилась бедная версия»: the classic page is /, HQ is /play
+            self._send(401, LOGIN_PAGE % ("", esc(u.path if u.path not in ("", "/") else "/play")))
         else:
             self._send(401, '{"ok":false,"msg":"unauthorized"}', "application/json; charset=utf-8")
         return False
@@ -5932,9 +5938,10 @@ def main():
 
 def print_url():
     t = panel_token()
-    print("http://127.0.0.1:%d/?token=%s" % (PORT, t))
+    # HQ (/play) is the main view; the classic list stays on /
+    print("http://127.0.0.1:%d/play?token=%s" % (PORT, t))
     for h in [x.strip() for x in os.environ.get("RC_ALLOWED_HOSTS", "").split(",") if x.strip()]:
-        print("https://%s/?token=%s" % (h, t))
+        print("https://%s/play?token=%s" % (h, t))
 
 
 if __name__ == "__main__":

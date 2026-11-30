@@ -778,6 +778,9 @@ function apply(j, started) {
   held(j);
   G = j;
   devDraw();
+  // 28.11: RECRUIT picks up a sign-in, an install or a trusted folder by itself
+  // (bayFillOpts redraws only when an agent's state changed)
+  try { bayMicSync(); if (!$('#bay').hidden && !BAY_SEQ) bayFillOpts(false); } catch (e) {}
   FLOW = { v: j.flow, at: NOW() };
   hud(j);
   accShow();
@@ -1994,9 +1997,19 @@ function radarDraw(groups) {
 // you open other agents, carries a nonce (a retry never creates a second
 // session), survives a reload (it is asked for by nonce), and shows a launch
 // card on the board until the agent lands.
-let LAUNCHES = (LS.get('launches', []) || []).filter(L => L && Date.now() - L.at < 15 * 60000);
+let LAUNCHES = (LS.get('launches', []) || []).filter(L => L && Date.now() - L.at < 15 * 60000 && !(L.state === 'failed' && Date.now() - (L.done_at || L.at) > 180000));
 let BAY_SEQ = null;
 const BAY = { files: [] };
+function launchDrop(nonce) {
+  LAUNCHES = LAUNCHES.filter(x => x.nonce !== nonce);
+  if (BAY_SEQ === nonce) BAY_SEQ = null;
+  saveLaunches(); launchCardsDraw();
+}
+// a failed launch leaves the board by itself after 3 minutes
+setInterval(() => {
+  const old = LAUNCHES.filter(L => L.state === 'failed' && Date.now() - (L.done_at || L.at) > 180000);
+  if (old.length) old.forEach(L => launchDrop(L.nonce));
+}, 15000);
 function saveLaunches() { LS.set('launches', LAUNCHES.filter(L => L.state === 'flying' || Date.now() - (L.done_at || 0) < 60000)); }
 function newNonce() { return Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10); }
 function sleepMs(ms) { return new Promise(r => setTimeout(r, ms)); }
@@ -2016,7 +2029,7 @@ function bayFormShow(form) { $('#bay-form').hidden = !form; $('#bay-seq').hidden
 // which the server keeps (C.bay_catalog), so every device opens on the same one.
 function bayCat() { return (G && G.bay && G.bay.agents && G.bay.agents.length) ? G.bay : null; }
 function bayAgent(id) { const c = bayCat(); return c ? c.agents.find(a => a.id === id) || null : null; }
-const BAY_NEED = { install: 'not installed', login: 'sign in', key: 'connect' };
+const BAY_NEED = { install: 'not installed', login: 'sign in', key: 'connect', trust: 'trust the folder' };
 function bayFillOpts(fresh) {
   if (!G) return;
   const ps = $('#bay-prov'), ms = $('#bay-model'), es = $('#bay-effort');
@@ -2073,7 +2086,16 @@ function bayConnDraw(a) {
   const b = (id, t) => '<button type="button" class="hb wide" id="' + id + '">' + esc(t) + '</button>';
   let h = '<p><b>' + esc(a.label) + '</b> ';
   if (a.state === 'install') {
-    h += 'is not installed on this computer. Install it in a terminal, or ask your agent to:</p><code class="bay-cmd">' + esc(a.install) + '</code>' + b('bay-recheck', 'CHECK AGAIN');
+    // 28.11 workshop: «нет прикола, что можно по кнопке установить». One press runs
+    // the official install command on this computer (the server picks it by id).
+    const via = a.install_id && a.install_id !== a.id ? ' It runs inside Claude Code, so this installs Claude Code.' : '';
+    h += 'is not installed on this computer.' + esc(via) + '</p>' + b('bay-instgo', 'INSTALL ' + (a.install_id === 'claude' ? 'CLAUDE CODE' : a.label.split(' (')[0].toUpperCase()))
+      + '<div id="bay-inst"></div><p class="bay-hint">or run it in a terminal yourself:</p><code class="bay-cmd">' + esc(a.install) + '</code>' + b('bay-recheck', 'CHECK AGAIN');
+  } else if (a.state === 'trust') {
+    // 28.11 workshop: Claude Code added after a Codex-only install failed every launch on
+    // «does not trust the work folder», and the fix asked for a terminal a server does not have
+    h += 'asks once whether agents may work in your work folder <code>' + esc(a.workdir || '~/rc-work') + '</code>. Say yes here, as you would in its terminal.</p>'
+      + b('bay-trustgo', 'TRUST THE WORK FOLDER');
   } else if (a.state === 'login' && a.id === 'codex') {
     h += 'needs your ChatGPT sign-in: you get a link and a one-time code.</p>' + b('bay-cxgo', 'SIGN IN WITH CHATGPT') + '<div id="bay-cx"></div>';
   } else if (a.state === 'login') {
@@ -2086,7 +2108,35 @@ function bayConnDraw(a) {
   box.innerHTML = h; box.hidden = false;
   const on = (id, f) => { const el = $('#' + id); if (el) el.onclick = f; };
   on('bay-recheck', bayRecheck);
-  on('bay-clgo', () => { try { accShow(); } catch (e) {} });
+  // 28.11 workshop: this called accShow(), which only repaints the account name, so the
+  // button did nothing. Open PILOT ACCOUNT and start the sign-in straight away.
+  on('bay-clgo', () => { showAcc(true); if (!ACC_RUN) accBegin('', false); });
+  on('bay-trustgo', async () => {
+    const g = $('#bay-trustgo'); g.disabled = true; g.textContent = 'SAVING…';
+    const j = await act('claude_trust', {});
+    if (j.ok) { SFX.play('success'); toast({ i: 'check', t: 'Work folder trusted', x: 'Agents can start there now.' }); await bayRecheck(); }
+    else { g.disabled = false; g.textContent = 'TRUST THE WORK FOLDER'; }
+  });
+  on('bay-instgo', async () => {
+    const g = $('#bay-instgo'), lbl = g.textContent; g.disabled = true; g.textContent = 'INSTALLING…';
+    const j = await act('agent_install', { id: a.install_id || a.id });
+    if (!j.ok) { g.disabled = false; g.textContent = lbl; return; }
+    const t0 = Date.now();
+    const tick = async () => {
+      const box = $('#bay-inst'); if ($('#bay-conn').hidden || !box) return;
+      let st = {};
+      try { st = await (await fetchT('/act', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'agent_install_state', target: {} }) }, 15000)).json(); } catch (e) {}
+      box.innerHTML = st.tail ? '<pre class="bay-cmd">' + esc(st.tail) + '</pre>' : '';
+      if (st.state === 'ok') { SFX.play('success'); toast({ i: 'check', t: 'Installed', x: 'Next: sign it in.' }); await bayRecheck(); return; }
+      if (st.state === 'failed' || Date.now() - t0 > 10 * 60000) {
+        box.insertAdjacentHTML('afterbegin', '<p class="bay-hint bad">The install stopped. Run the command below in a terminal, or ask your agent to.</p>');
+        const g2 = $('#bay-instgo'); if (g2) { g2.disabled = false; g2.textContent = lbl; }
+        return;
+      }
+      BAY_CX_T = setTimeout(tick, 2500);
+    };
+    BAY_CX_T = setTimeout(tick, 1500);
+  });
   on('bay-keygo', async () => {
     const k = ($('#bay-key').value || '').trim();
     if (!k) { $('#bay-key').focus(); return; }
@@ -2310,9 +2360,14 @@ function launchPhase(L) {
   if (L.state === 'online') return [5, L.picked ? 'Delivered' : 'Online'];
   if (L.state === 'failed') return [-1, 'Launch failed'];
   if (L.mode === 'continue') return s < 1.5 ? [0, 'Order received'] : s < 5 ? [1, 'Searching every session'] : s < 9 ? [2, 'Picking the match'] : s < 25 ? [3, 'Delivering the order'] : [4, 'Waiting for it to land'];
-  return s < 1.5 ? [0, 'Order received'] : s < 4 ? [1, 'Booting Claude'] : s < 7 ? [2, 'Opening the channel'] : s < 12 ? [3, 'Typing your order'] : [4, 'Waiting for the first words'];
+  return s < 1.5 ? [0, 'Order received'] : s < 4 ? [1, 'Booting ' + launchAgentName(L)] : s < 7 ? [2, 'Opening the channel'] : s < 12 ? [3, 'Typing your order'] : [4, 'Waiting for the first words'];
 }
-const PHASES = ['Order received', 'Booting Claude', 'Opening the channel', 'Typing your order', 'First words'];
+// 28.11: the boot line said «Booting Claude» for Codex too
+function launchAgentName(L) {
+  const a = L && L.provider ? bayAgent(L.provider) : null;
+  return a ? a.label.split(' (')[0] : (L && L.provider && L.provider !== 'claude' ? L.provider : 'Claude');
+}
+const PHASES = ['Order received', 'Booting the agent', 'Opening the channel', 'Typing your order', 'First words'];
 function launchCardsDraw() {
   const box = $('#launches');
   if (!LAUNCHES.length) { box.innerHTML = ''; box.hidden = true; return; }
@@ -2326,7 +2381,8 @@ function launchCardsDraw() {
         + '<div class="lc-st">' + ico(L.state === 'failed' ? 'warning-box' : L.state === 'online' ? 'check' : 'loader', L.state === 'flying' ? 'spin' : '')
         + '<span>' + esc(L.state === 'failed' ? 'Launch failed: ' + (L.msg || '') : word) + '</span><em>' + Math.round((Date.now() - L.at) / 1000) + 's</em></div>'
         + '<div class="lc-bar"><i style="width:' + pct + '%"></i></div></div>'
-        + (L.state === 'failed' ? '<button class="wake" data-retry="' + esc(L.nonce) + '">' + ico('reload') + 'RETRY</button>' : '')
+        + (L.state === 'failed' ? '<button class="wake" data-retry="' + esc(L.nonce) + '">' + ico('reload') + 'RETRY</button>'
+          + '<button class="wake" data-drop="' + esc(L.nonce) + '" title="Remove this card">' + ico('close') + '</button>' : '')
         + (L.state === 'online' && L.sid ? '<button class="wake" data-open="' + esc(L.sid) + '">' + ico('chevron-right') + 'OPEN</button>' : '') + '</div>';
     }).join('');
   box.querySelectorAll('canvas[data-n]').forEach(cv => SPRITES.set(cv, { sp: specFor(cv.dataset.n, 1), st: 'busy' }));
@@ -2538,7 +2594,11 @@ $('#bay-mode').addEventListener('click', e => {
 });
 bayModeDraw();
 // the browser gives a microphone only on https or localhost, as in the chat: on plain http there is no button
-if (window.isSecureContext && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function' && typeof window.MediaRecorder === 'function') $('#bay-mic').hidden = false;
+const BAY_MIC_OK = !!(window.isSecureContext && navigator.mediaDevices && typeof navigator.mediaDevices.getUserMedia === 'function' && typeof window.MediaRecorder === 'function');
+// 28.11 workshop: the mic showed on a fresh server and failed after the recording
+// («voice needs whisper and ffmpeg»); G.voice_ok is false until the Voice step is done
+function bayMicSync() { $('#bay-mic').hidden = !BAY_MIC_OK || (G && G.voice_ok === false); }
+bayMicSync();
 $('#bay-mic').onclick = bvToggle;
 $('#bay-text').addEventListener('keydown', e => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); launch(); } });
 $('#bay-files').addEventListener('click', e => { const b = e.target.closest('button[data-i]'); if (b) { BAY.files.splice(+b.dataset.i, 1); bayFilesDraw(); } });
@@ -2556,6 +2616,9 @@ $('#launches').addEventListener('click', e => {
   const o = e.target.closest('[data-open]'); if (o) { openAgent(o.dataset.open); return; }
   const r = e.target.closest('[data-retry]');
   if (r) { const L = LAUNCHES.find(x => x.nonce === r.dataset.retry); if (L) launchRetry(L); return; }
+  // 28.11 workshop: failed cards had only RETRY and stayed until a reload, then 15 min more
+  const d = e.target.closest('[data-drop]');
+  if (d) { launchDrop(d.dataset.drop); SFX.play('close'); return; }
   const c = e.target.closest('.launchc'); if (c) { BAY_SEQ = c.dataset.n; openRecruit(); bayFormShow(false); seqDraw(); }
 });
 $('#blips').addEventListener('click', e => { const b = e.target.closest('.blip'); if (b) openAgent(b.dataset.sid); });
@@ -3377,6 +3440,8 @@ async function accPoll() {
   }
   if (s.switched) {
     accStop(); ACC_RUN = false; ACC_NEW = { n: s.account, at: NOW() }; accShow(); accStep(4);
+    // 28.11: RECRUIT kept «Claude Code (sign in)» until a reload
+    setTimeout(() => { bayRecheck(); }, 1500);
     accMsg('Signed in: ' + s.account + '. The guardian relaunches the live agents on it, give it a few minutes.', 'good');
     SFX.play('level'); toast({ i: 'card-id', t: 'Account switched', x: s.account, cls: 'turn', ms: 9000 });
     accKnown(s.account);
@@ -3500,19 +3565,23 @@ $('#acc').addEventListener('click', e => {
   const pk = e.target.closest('[data-mail]');
   if (pk) { $('#acc-mail').value = pk.dataset.mail; SFX.play('click'); $('#acc-go').focus(); }
 });
-$('#acc-go').onclick = () => {
-  const mail = $('#acc-mail').value.trim();
-  confirmBox('Sign in to a different account' + (mail ? ' (' + mail + ')' : '') + '? Once it completes, live agents lose their relay and are relaunched under the new account. This takes a few minutes.', 'SIGN IN', async ok => {
-    if (!ok) return;
+async function accBegin(mail, ask) {
+  const go = async () => {
     $('#acc-url').removeAttribute('href'); $('#acc-url').querySelector('em').textContent = 'waiting for the link…'; $('#acc-code').value = '';
     accMsg('Starting the sign-in on ' + devName() + '…');
     const j = await act('auth_start', { email: mail });
     if (!j.ok) { accMsg(j.msg || 'could not start the sign-in', 'bad'); return; }
-    ACC_RUN = true; accFlowText(false); accStep(1); accMsg('');
+    ACC_RUN = true; accFlowText(false); accStep(1);
+    // 28.11 workshop: a Google account without a Claude plan ends on claude.ai with
+    // «Claude Max, Ultra, or Pro is required», which the panel never sees
+    accMsg('Sign in with the account that has Claude Pro or Max.');
     SFX.play('spool');
     accPoll();
-  });
-};
+  };
+  if (!ask) return go();
+  confirmBox('Sign in to a different account' + (mail ? ' (' + mail + ')' : '') + '? Once it completes, live agents lose their relay and are relaunched under the new account. This takes a few minutes.', 'SIGN IN', ok => { if (ok) go(); });
+}
+$('#acc-go').onclick = () => accBegin($('#acc-mail').value.trim(), true);
 async function accCode() {
   const code = $('#acc-code').value.trim();
   if (!code) { accMsg('Paste the code from the browser first.', 'bad'); $('#acc-code').focus(); return; }

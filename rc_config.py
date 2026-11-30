@@ -87,6 +87,79 @@ def workdir_trusted(path=None):
     return False
 
 
+def _claude_json_path():
+    cfg_dir = os.environ.get("CLAUDE_CONFIG_DIR")
+    return os.path.join(cfg_dir, ".claude.json") if cfg_dir else os.path.join(HOME, ".claude.json")
+
+
+def _claude_json_edit(fn):
+    """Read ~/.claude.json, let fn change the dict, write it back atomically
+    (a backup next to it first). A missing file starts empty; a file that does
+    not parse is left alone, so a running Claude mid-write never loses it."""
+    import json
+    import time
+    path = _claude_json_path()
+    try:
+        with open(path) as fh:
+            raw = fh.read()
+        d = json.loads(raw) if raw.strip() else {}
+    except FileNotFoundError:
+        raw, d = "", {}
+    if not isinstance(d, dict):
+        raise ValueError("%s is not a JSON object" % path)
+    if not fn(d):
+        return False
+    if raw:
+        with open(path + ".vibe-wars-backup", "w") as fh:
+            fh.write(raw)
+        os.chmod(path + ".vibe-wars-backup", 0o600)
+    tmp = "%s.tmp-%d-%d" % (path, os.getpid(), int(time.time() * 1000))
+    with open(tmp, "w") as fh:
+        json.dump(d, fh, indent=2)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    return True
+
+
+def trust_workdir(path=None):
+    """Answer Claude Code's «Do you trust this folder?» for the work folder, the
+    same record the CLI writes when you pick «Yes, I trust this folder». The
+    panel calls it only from the TRUST button the user presses (RECRUIT)."""
+    path = os.path.realpath(path or WORKDIR)
+
+    def fn(d):
+        projects = d.setdefault("projects", {})
+        p = projects.setdefault(path, {})
+        if p.get("hasTrustDialogAccepted"):
+            return False
+        p["hasTrustDialogAccepted"] = True
+        return True
+    return _claude_json_edit(fn)
+
+
+def claude_onboarded():
+    import json
+    try:
+        with open(_claude_json_path()) as fh:
+            return bool(json.load(fh).get("hasCompletedOnboarding"))
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def finish_claude_onboarding():
+    """A Claude Code that never ran in a terminal opens on its first-run screens
+    (text style, then security notes) and waits for Enter there, so a session
+    the panel starts in the background never comes up (workshop 28.11). Mark
+    the onboarding done, with the theme the first screen would have picked."""
+    def fn(d):
+        if d.get("hasCompletedOnboarding"):
+            return False
+        d["hasCompletedOnboarding"] = True
+        d.setdefault("theme", "dark")
+        return True
+    return _claude_json_edit(fn)
+
+
 # Prefix of session names in the Claude app ("<prefix>-<name>").
 NAME_PREFIX = os.environ.get("RC_NAME_PREFIX") or NAME
 

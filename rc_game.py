@@ -1373,6 +1373,10 @@ def api(since=0, fleet=None, snap=None):
     # 26.11 the bay picks an agent first, then its model (C.bay_catalog)
     if not remote:
         try:
+            out["voice_ok"] = C.voice_ready()
+        except Exception:  # noqa: BLE001
+            out["voice_ok"] = False
+        try:
             out["bay"] = C.bay_catalog()
             if not C.bay_last():
                 # no launch from the bay yet: Claude opens on what the newest session runs

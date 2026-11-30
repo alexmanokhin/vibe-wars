@@ -17,7 +17,7 @@ echo "== packages"
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 # bsdutils provides script; lsof and iproute2 inspect sockets
-apt-get install -y -qq curl git lsof bsdutils iproute2 procps ca-certificates >/dev/null
+apt-get install -y -qq curl git python3 lsof bsdutils iproute2 procps ca-certificates >/dev/null
 
 echo "== swap ${SWAP_GB}G"
 if ! swapon --show | grep -q /swapfile; then
@@ -66,4 +66,4 @@ sudo -u "$RC_USER" -H "$RC_HOME/.local/bin/claude" --version || true
 echo "== done"
 free -m | head -2
 echo "uid=$RCUID linger=$(ls /var/lib/systemd/linger/ | tr '\n' ' ')"
-echo "next: tailscale up (opens a sign-in link), clone the repo as $RC_USER, python3 make_units.py, sign in to claude"
+echo "next (INSTALL.md, Remote server): tailscale up + tailscale set --operator=$RC_USER, then as $RC_USER clone the repo, python3 make_units.py, sign in the agent"
